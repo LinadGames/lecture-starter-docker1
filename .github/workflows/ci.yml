@@ -7,7 +7,7 @@ on:
 
 env:
   COMPOSE_PROJECT_NAME: app_ci
-  REGISTRY: ghcr.io
+  IMAGE_NAME: lecture-starter-docker1
 
 jobs:
   lint-and-test:
@@ -44,6 +44,8 @@ jobs:
         run: npm test --prefix backend
 
       - name: Validate docker-compose.yaml
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
         run: |
           cp .env.example .env
           docker compose config -q
@@ -72,7 +74,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     strategy:
       matrix:
         service: [backend, frontend]
@@ -97,14 +98,14 @@ jobs:
 
       - name: Build Docker image tagged with commit SHA
         run: |
-          IMAGE="$REGISTRY/${GITHUB_REPOSITORY,,}-${{ matrix.service }}:${{ github.sha }}"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          IMAGE="$IMAGE_NAME-${{ matrix.service }}:${{ github.sha }}"
           docker build -t "$IMAGE" -f ${{ matrix.service }}/deployment/Dockerfile ${{ matrix.service }}
+          docker image ls "$IMAGE"
+          docker save "$IMAGE" | gzip > ${{ matrix.service }}-image.tar.gz
 
-      - name: Log in to GitHub Container Registry
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: echo "$TOKEN" | docker login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
-
-      - name: Push Docker image
-        run: docker push "$IMAGE"
+      - name: Upload image as artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.service }}-${{ github.sha }}
+          path: ${{ matrix.service }}-image.tar.gz
+          retention-days: 7
