@@ -1,0 +1,110 @@
+name: CI Pipeline (App + Nginx & Compose)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  COMPOSE_PROJECT_NAME: app_ci
+  REGISTRY: ghcr.io
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        node-version: [20, 22]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix frontend
+
+      - name: Run linter
+        run: |
+          npm run lint --prefix backend
+          npm run lint --prefix frontend
+
+      - name: Run tests
+        run: npm test --prefix backend
+
+      - name: Validate docker-compose.yaml
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          echo "docker-compose.yaml is valid"
+
+      - name: Generate temporary self-signed certificate
+        run: |
+          mkdir -p nginx/certs
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 \
+            -keyout nginx/certs/localhost.key \
+            -out nginx/certs/localhost.crt \
+            -subj "/C=UA/ST=Ternopil/L=Ternopil/O=University/OU=IT/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+
+      - name: Validate nginx.conf syntax
+        run: |
+          docker run --rm \
+            --add-host web:127.0.0.1 \
+            -v "${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "${{ github.workspace }}/nginx/certs:/etc/nginx/certs:ro" \
+            nginx:alpine nginx -t
+
+  build:
+    needs: lint-and-test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [backend, frontend]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Build project
+        working-directory: ${{ matrix.service }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Docker image tagged with commit SHA
+        run: |
+          IMAGE="$REGISTRY/${GITHUB_REPOSITORY,,}-${{ matrix.service }}:${{ github.sha }}"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker build -t "$IMAGE" -f ${{ matrix.service }}/deployment/Dockerfile ${{ matrix.service }}
+
+      - name: Log in to GitHub Container Registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push Docker image
+        run: docker push "$IMAGE"
