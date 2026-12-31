@@ -18,6 +18,8 @@
   "scripts": {
     "start": "ts-node-dev --respawn --inspect -- src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "serve": "node build/index.js"
+    "serve": "node build/index.js",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test tests/api.test.js"
   }
 }
